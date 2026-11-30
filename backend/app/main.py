@@ -1,5 +1,9 @@
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+import psycopg
+
+from app.database import get_database_connection
+
 
 app = FastAPI(
     title="QueryLens API",
@@ -23,3 +27,25 @@ def health_check():
         "status": "healthy",
         "service": "QueryLens API",
     }
+
+
+@app.get("/api/v1/database/health")
+def database_health_check():
+
+    try:
+        with get_database_connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1")
+                result = cursor.fetchone()
+
+        return {
+            "status": "connected",
+            "database": "querylens",
+            "test_query_result": result[0],
+        }
+
+    except psycopg.Error:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to connect to the QueryLens database.",
+        )

@@ -1,2 +1,5 @@
 fastapi
+fastapi
 uvicorn
+psycopg[binary]
+python-dotenv
