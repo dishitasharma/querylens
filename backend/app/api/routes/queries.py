@@ -5,6 +5,7 @@ from app.schemas.query import QueryValidationRequest
 from app.services.sql_parser import validate_sql
 from app.services.explain_analyzer import get_execution_plan
 from app.services.plan_analyzer import analyze_execution_plan
+from app.services.performance_analyzer import analyze_performance
 
 
 router = APIRouter(prefix="/api/v1/queries", tags=["Queries"])
@@ -27,13 +28,16 @@ def explain_query(request: QueryValidationRequest):
     if not execution_result["success"]:
         return execution_result
 
-    analysis_result = analyze_execution_plan(
-        execution_result["execution_plan"]
-    )
+    execution_plan = execution_result["execution_plan"]
+
+    analysis_result = analyze_execution_plan(execution_plan)
+
+    performance_result = analyze_performance(execution_plan)
 
     return {
-        "success": analysis_result["success"],
-        "execution_plan": execution_result["execution_plan"],
+        "success": True,
+        "execution_plan": execution_plan,
         "analysis": analysis_result,
+        "performance": performance_result,
         "message": "Query execution plan generated and analyzed successfully.",
     }
