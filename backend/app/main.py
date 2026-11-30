@@ -3,6 +3,7 @@ from fastapi import FastAPI, HTTPException
 import psycopg
 
 from app.database import get_database_connection
+from app.api.routes.queries import router as queries_router
 
 
 app = FastAPI(
@@ -10,6 +11,9 @@ app = FastAPI(
     description="Intelligent PostgreSQL Query Analysis and Optimization Platform",
     version="0.1.0",
 )
+
+
+app.include_router(queries_router)
 
 
 @app.get("/")
