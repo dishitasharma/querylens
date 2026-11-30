@@ -1,4 +1,5 @@
 
+
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
@@ -41,10 +42,33 @@ def validate_sql(sql: str) -> dict:
 
     # Accept query expressions such as SELECT and UNION.
     if not isinstance(statement, exp.Query):
+
+        statement_type = statement.key.upper()
+
+        # Recognized SQL statements that QueryLens does not support.
+        unsupported_statements = {
+            "DROP",
+            "CREATE",
+            "ALTER",
+            "TRUNCATE",
+            "DELETE",
+            "UPDATE",
+            "INSERT",
+            "MERGE",
+        }
+
+        if statement_type in unsupported_statements:
+            return {
+                "valid": False,
+                "statement_type": statement_type,
+                "message": "Only read-only query statements are supported."
+            }
+
+        # Reject malformed or unrecognized expressions.
         return {
             "valid": False,
-            "statement_type": statement.key.upper(),
-            "message": "Only read-only query statements are supported."
+            "statement_type": None,
+            "message": "Invalid PostgreSQL SQL syntax or unsupported expression."
         }
 
     # Reject SELECT INTO, which creates a table.
