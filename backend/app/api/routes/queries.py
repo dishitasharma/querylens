@@ -6,6 +6,7 @@ from app.services.sql_parser import validate_sql
 from app.services.explain_analyzer import get_execution_plan
 from app.services.plan_analyzer import analyze_execution_plan
 from app.services.performance_analyzer import analyze_performance
+from app.services.recommendation_engine import generate_recommendations
 
 
 router = APIRouter(prefix="/api/v1/queries", tags=["Queries"])
@@ -34,10 +35,15 @@ def explain_query(request: QueryValidationRequest):
 
     performance_result = analyze_performance(execution_plan)
 
+    recommendation_result = generate_recommendations(
+        performance_result.get("findings", [])
+    )
+
     return {
         "success": True,
         "execution_plan": execution_plan,
         "analysis": analysis_result,
         "performance": performance_result,
-        "message": "Query execution plan generated and analyzed successfully.",
+        "recommendations": recommendation_result,
+        "message": "Query execution plan generated, analyzed, and recommendations generated successfully.",
     }
