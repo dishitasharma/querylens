@@ -111,8 +111,14 @@ def validate_benchmark_tables(sql: str) -> dict:
         referenced_tables = set()
 
         for table in statement.find_all(exp.Table):
+            if not table.db:
+                return {
+                    "valid": False,
+                    "message": "Table references must explicitly specify the public schema."
+                }
+
             table_name = table.name.lower()
-            schema_name = (table.db or "public").lower()
+            schema_name = table.db.lower()
 
             referenced_tables.add(f"{schema_name}.{table_name}")
 
