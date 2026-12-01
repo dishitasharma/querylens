@@ -4,6 +4,7 @@ from app.services.index_advisor import (
     get_table_indexes,
     get_table_schemas,
 )
+from app.services.table_statistics import get_table_statistics
 
 def classify_filter_condition(filter_condition: str) -> str:
     """
@@ -174,6 +175,114 @@ def assess_finding_index_coverage(finding: dict) -> dict:
         "message": coverage_result.get("message"),
     }
 
+def assess_finding_table_statistics(finding: dict) -> dict:
+    """
+    Retrieve table-level PostgreSQL statistics for a finding.
+
+    Statistics provide supporting context for recommendations.
+    They do not independently determine index usefulness.
+    """
+
+    table_name = finding.get("relation_name")
+    schema_name = finding.get("schema_name")
+
+    if not table_name:
+        return {
+            "status": "not_assessed",
+            "statistics": None,
+            "message": "Table information is unavailable.",
+        }
+
+    if not schema_name:
+        schema_result = get_table_schemas(table_name)
+
+        if not schema_result.get("success"):
+            return {
+                "status": "not_assessed",
+                "statistics": None,
+                "message": "Unable to discover the table schema.",
+            }
+
+        discovered_tables = schema_result.get("tables", [])
+
+        if len(discovered_tables) == 0:
+            return {
+                "status": "not_assessed",
+                "statistics": None,
+                "message": "No matching table was found in the database.",
+            }
+
+        if len(discovered_tables) > 1:
+            return {
+                "status": "not_assessed",
+                "statistics": None,
+                "message": "Multiple schemas contain this table name.",
+            }
+
+        schema_name = discovered_tables[0]["schema_name"]
+
+    result = get_table_statistics(schema_name, table_name)
+
+    if not result.get("success"):
+        return {
+            "status": "not_assessed",
+            "statistics": None,
+            "message": result.get(
+                "message",
+                "Unable to retrieve table statistics.",
+            ),
+        }
+
+    return {
+        "status": "available",
+        "statistics": result.get("statistics"),
+        "message": result.get("message"),
+    }
+
+def calculate_filter_selectivity(
+    estimated_rows: int | float | None,
+    live_rows: int | None,
+) -> dict:
+    """
+    Estimate the percentage of table rows returned by a filter.
+
+    This is a planner-estimate-based heuristic, not an
+    exact measurement of query selectivity.
+    """
+
+    if (
+        isinstance(estimated_rows, bool)
+        or not isinstance(estimated_rows, (int, float))
+        or estimated_rows < 0
+    ):
+        return {
+            "status": "not_assessed",
+            "selectivity_percentage": None,
+            "message": "Invalid estimated row count.",
+        }
+
+    if (
+        isinstance(live_rows, bool)
+        or not isinstance(live_rows, int)
+        or live_rows <= 0
+    ):
+        return {
+            "status": "not_assessed",
+            "selectivity_percentage": None,
+            "message": "Valid table row statistics are unavailable.",
+        }
+
+    selectivity = min(
+        (estimated_rows / live_rows) * 100,
+        100.0,
+    )
+
+    return {
+        "status": "available",
+        "selectivity_percentage": round(selectivity, 2),
+        "message": "Estimated filter selectivity calculated successfully.",
+    }
+
 def generate_recommendations(findings: list) -> dict:
     """
     Generate structured optimization recommendations
@@ -206,7 +315,28 @@ def generate_recommendations(findings: list) -> dict:
                 "matching_indexes": [],
                 "message": "Index coverage has not been assessed.",
             }
+            table_statistics = {
+                "status": "not_assessed",
+                "statistics": None,
+                "message": "Table statistics have not been assessed.",
+            }
 
+            if finding.get("relation_name"):
+                table_statistics = assess_finding_table_statistics(finding)
+
+            table_stats = table_statistics.get("statistics")
+
+            filter_selectivity = {
+                "status": "not_assessed",
+                "selectivity_percentage": None,
+                "message": "Filter selectivity could not be assessed.",
+            }
+
+            if table_statistics.get("status") == "available" and table_stats:
+                filter_selectivity = calculate_filter_selectivity(
+                    estimated_rows,
+                    table_stats.get("live_rows"),
+                )
             priority = "medium"
             if filter_condition:
                 filter_type = classify_filter_condition(filter_condition)
@@ -304,12 +434,40 @@ def generate_recommendations(findings: list) -> dict:
                             "for the filtered column. PostgreSQL chose a sequential "
                             "scan despite that index being available."
                         )
-                        suggested_action = (
-                            "Review the table size, filter selectivity, estimated "
-                            "row count, and execution plan. Investigate why the "
-                            "planner prefers a sequential scan before considering "
-                            "any index changes."
-                        )
+                        if filter_selectivity["status"] == "available":
+                            selectivity = filter_selectivity[
+                                "selectivity_percentage"
+                            ]
+
+                            if selectivity >= 50:
+                                suggested_action = (
+                                    f"The filter is estimated to return "
+                                    f"{selectivity}% of the table rows. "
+                                    "A sequential scan may be more efficient "
+                                    "than using the existing index. Retain "
+                                    "the current index and validate the "
+                                    "planner's choice using workload "
+                                    "measurements before making changes."
+                                )
+                            else:
+                                suggested_action = (
+                                    f"The filter is estimated to return "
+                                    f"{selectivity}% of the table rows. "
+                                    "Although an existing index covers "
+                                    "this filter, PostgreSQL chose a "
+                                    "sequential scan. Investigate table "
+                                    "size, data distribution, planner "
+                                    "estimates, and execution costs before "
+                                    "considering index changes."
+                                )
+                        else:
+                            suggested_action = (
+                                "An existing index may cover this filter. "
+                                "Review table size, filter selectivity, "
+                                "estimated row count, and execution plan. "
+                                "Validate the planner's choice before "
+                                "considering index changes."
+                            )
                         trade_offs = (
                             "An existing index does not guarantee that an index scan "
                             "will be faster. The planner may correctly prefer a "
@@ -328,6 +486,8 @@ def generate_recommendations(findings: list) -> dict:
                 recommendations.append({
                     "category": "indexing",
                     "priority": priority,
+                    "table_statistics": table_statistics,
+                    "filter_selectivity": filter_selectivity,
                     "index_coverage": {
                         "status": index_coverage["status"],
                         "column_name": index_coverage.get("column_name"),
@@ -343,7 +503,14 @@ def generate_recommendations(findings: list) -> dict:
                     "reason": (
                         f"Filter type: {filter_type}. "
                         f"Filter condition: {filter_condition}. "
-                        f"Estimated rows: {estimated_rows}."
+                        f"Estimated rows: {estimated_rows}. "
+                        + (
+                            f"Estimated filter selectivity: "
+                            f"{filter_selectivity['selectivity_percentage']}% "
+                            f"of approximately {table_stats['live_rows']} live rows."
+                            if filter_selectivity["status"] == "available"
+                            else "Filter selectivity could not be assessed."
+                        )
                     ),
                     "suggested_action": suggested_action,
                     "trade_offs": trade_offs,

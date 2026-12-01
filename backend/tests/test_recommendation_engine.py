@@ -1,5 +1,6 @@
 from unittest.mock import patch
 from app.services.recommendation_engine import (
+    calculate_filter_selectivity,
     classify_filter_condition,
     extract_filter_column,
     generate_recommendations,
@@ -426,3 +427,231 @@ def test_sequential_scan_when_index_metadata_is_unavailable():
     assert recommendation["title"] == "Review B-tree indexing opportunities"
     assert recommendation["index_coverage"]["status"] == "not_assessed"
     assert recommendation["priority"] == "medium"
+
+
+def test_recommendation_includes_available_table_statistics():
+    findings = [{
+        "type": "sequential_scan",
+        "schema_name": "public",
+        "relation_name": "customers",
+        "filter_condition": "(status = 'active')",
+        "estimated_rows": 500,
+    }]
+
+    statistics = {
+        "status": "available",
+        "statistics": {
+            "live_rows": 20000,
+            "dead_rows": 0,
+            "sequential_scans": 10,
+            "index_scans": 5,
+            "total_size_bytes": 1875968,
+        },
+        "message": "Table statistics retrieved successfully.",
+    }
+
+    with (
+        patch(
+            "app.services.recommendation_engine.assess_finding_table_statistics",
+            return_value=statistics,
+        ),
+        patch(
+            "app.services.recommendation_engine.assess_finding_index_coverage",
+            return_value={
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Index coverage not assessed.",
+            },
+        ),
+    ):
+        result = generate_recommendations(findings)
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["table_statistics"]["status"] == "available"
+    assert recommendation["table_statistics"]["statistics"]["live_rows"] == 20000
+    assert recommendation["table_statistics"]["statistics"]["total_size_bytes"] == 1875968
+
+
+def test_recommendation_handles_unavailable_table_statistics():
+    findings = [{
+        "type": "sequential_scan",
+        "schema_name": "public",
+        "relation_name": "customers",
+        "filter_condition": "(status = 'active')",
+        "estimated_rows": 500,
+    }]
+
+    unavailable_statistics = {
+        "status": "not_assessed",
+        "statistics": None,
+        "message": "Unable to retrieve table statistics.",
+    }
+
+    with (
+        patch(
+            "app.services.recommendation_engine.assess_finding_table_statistics",
+            return_value=unavailable_statistics,
+        ),
+        patch(
+            "app.services.recommendation_engine.assess_finding_index_coverage",
+            return_value={
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Index coverage not assessed.",
+            },
+        ),
+    ):
+        result = generate_recommendations(findings)
+
+    assert result["success"] is True
+    assert result["total_recommendations"] == 1
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["table_statistics"]["status"] == "not_assessed"
+    assert recommendation["table_statistics"]["statistics"] is None
+    assert recommendation["table_statistics"]["message"] == (
+        "Unable to retrieve table statistics."
+    )
+
+
+def test_recommendation_without_table_information():
+    findings = [{
+        "type": "sequential_scan",
+        "filter_condition": "(status = 'active')",
+        "estimated_rows": 500,
+    }]
+
+    with (
+        patch(
+            "app.services.recommendation_engine.assess_finding_table_statistics"
+        ) as mock_statistics,
+        patch(
+            "app.services.recommendation_engine.assess_finding_index_coverage",
+            return_value={
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Index coverage not assessed.",
+            },
+        ),
+    ):
+        result = generate_recommendations(findings)
+
+    mock_statistics.assert_not_called()
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["table_statistics"]["status"] == "not_assessed"
+    assert recommendation["table_statistics"]["statistics"] is None
+    assert recommendation["table_statistics"]["message"] == (
+        "Table statistics have not been assessed."
+    )
+def test_calculate_filter_selectivity_low_selectivity():
+    result = calculate_filter_selectivity(20, 20000)
+
+    assert result["status"] == "available"
+    assert result["selectivity_percentage"] == 0.1
+
+
+def test_calculate_filter_selectivity_high_selectivity():
+    result = calculate_filter_selectivity(19980, 20000)
+
+    assert result["status"] == "available"
+    assert result["selectivity_percentage"] == 99.9
+
+
+def test_calculate_filter_selectivity_zero_live_rows():
+    result = calculate_filter_selectivity(20, 0)
+
+    assert result["status"] == "not_assessed"
+    assert result["selectivity_percentage"] is None
+
+
+def test_calculate_filter_selectivity_invalid_estimated_rows():
+    result = calculate_filter_selectivity(-5, 20000)
+
+    assert result["status"] == "not_assessed"
+    assert result["selectivity_percentage"] is None
+
+
+def test_calculate_filter_selectivity_missing_estimated_rows():
+    result = calculate_filter_selectivity(None, 20000)
+
+    assert result["status"] == "not_assessed"
+    assert result["selectivity_percentage"] is None
+
+def test_recommendation_includes_filter_selectivity():
+    findings = [{
+        "type": "sequential_scan",
+        "schema_name": "public",
+        "relation_name": "customers",
+        "filter_condition": "(status = 'active')",
+        "estimated_rows": 500,
+    }]
+
+    statistics = {
+        "status": "available",
+        "statistics": {
+            "live_rows": 20000,
+        },
+        "message": "Table statistics retrieved successfully.",
+    }
+
+    with (
+        patch(
+            "app.services.recommendation_engine.assess_finding_table_statistics",
+            return_value=statistics,
+        ),
+        patch(
+            "app.services.recommendation_engine.assess_finding_index_coverage",
+            return_value={
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Index coverage not assessed.",
+            },
+        ),
+    ):
+        result = generate_recommendations(findings)
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["filter_selectivity"]["status"] == "available"
+    assert recommendation["filter_selectivity"]["selectivity_percentage"] == 2.5
+
+
+def test_recommendation_handles_unavailable_filter_selectivity():
+    findings = [{
+        "type": "sequential_scan",
+        "schema_name": "public",
+        "relation_name": "customers",
+        "filter_condition": "(status = 'active')",
+        "estimated_rows": 500,
+    }]
+
+    statistics = {
+        "status": "not_assessed",
+        "statistics": None,
+        "message": "Unable to retrieve table statistics.",
+    }
+
+    with (
+        patch(
+            "app.services.recommendation_engine.assess_finding_table_statistics",
+            return_value=statistics,
+        ),
+        patch(
+            "app.services.recommendation_engine.assess_finding_index_coverage",
+            return_value={
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Index coverage not assessed.",
+            },
+        ),
+    ):
+        result = generate_recommendations(findings)
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["filter_selectivity"]["status"] == "not_assessed"
+    assert recommendation["filter_selectivity"]["selectivity_percentage"] is None
