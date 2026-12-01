@@ -1,12 +1,13 @@
 
 from fastapi import APIRouter
 
-from app.schemas.query import QueryValidationRequest
+from app.schemas.query import QueryValidationRequest, BenchmarkRequest
 from app.services.sql_parser import validate_sql
 from app.services.explain_analyzer import get_execution_plan
 from app.services.plan_analyzer import analyze_execution_plan
 from app.services.performance_analyzer import analyze_performance
 from app.services.recommendation_engine import generate_recommendations
+from app.services.benchmark_service import run_benchmark
 
 
 router = APIRouter(prefix="/api/v1/queries", tags=["Queries"])
@@ -47,3 +48,12 @@ def explain_query(request: QueryValidationRequest):
         "recommendations": recommendation_result,
         "message": "Query execution plan generated, analyzed, and recommendations generated successfully.",
     }
+
+@router.post("/benchmark")
+def benchmark_query(request: BenchmarkRequest):
+    result = run_benchmark(
+        request.sql,
+        repetitions=request.repetitions
+    )
+
+    return result
