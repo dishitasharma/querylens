@@ -261,6 +261,14 @@ def run_single_benchmark(sql: str) -> dict:
 
                 execution_time = plan_data.get("Execution Time")
                 planning_time = plan_data.get("Planning Time")
+                root_plan = plan_data.get("Plan", {})
+
+                buffer_metrics = {
+                    "shared_hit_blocks": root_plan.get("Shared Hit Blocks", 0),
+                    "shared_read_blocks": root_plan.get("Shared Read Blocks", 0),
+                    "shared_dirtied_blocks": root_plan.get("Shared Dirtied Blocks", 0),
+                    "shared_written_blocks": root_plan.get("Shared Written Blocks", 0),
+                }
 
                 if execution_time is None:
                     return {
@@ -273,6 +281,7 @@ def run_single_benchmark(sql: str) -> dict:
                     "execution_plan": execution_plan,
                     "execution_time_ms": execution_time,
                     "planning_time_ms": planning_time,
+                    "buffer_metrics": buffer_metrics,
                     "message": "Benchmark run completed successfully."
                 }
 
@@ -313,6 +322,13 @@ def run_benchmark(
     planning_times = []
     execution_plans = []
 
+    total_buffer_metrics = {
+        "shared_hit_blocks": 0,
+        "shared_read_blocks": 0,
+        "shared_dirtied_blocks": 0,
+        "shared_written_blocks": 0,
+    }
+
     for _ in range(repetitions):
         result = run_single_benchmark(sql)
 
@@ -328,6 +344,9 @@ def run_benchmark(
         if result["planning_time_ms"] is not None:
             planning_times.append(result["planning_time_ms"])
 
+        for metric, value in result["buffer_metrics"].items():
+            total_buffer_metrics[metric] += value
+
     return {
         "success": True,
         "repetitions": repetitions,
@@ -336,6 +355,7 @@ def run_benchmark(
         "maximum_execution_time_ms": max(execution_times),
         "median_execution_time_ms": statistics.median(execution_times),
         "planning_times_ms": planning_times,
+        "total_buffer_metrics": total_buffer_metrics,
         "execution_plans": execution_plans,
         "message": "Benchmark completed successfully."
     }

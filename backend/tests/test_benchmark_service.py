@@ -100,7 +100,19 @@ def test_validate_benchmark_request(sql, repetitions, expected_valid):
 def test_run_single_benchmark_success(mock_connection):
     mock_cursor = MagicMock()
     mock_cursor.fetchone.return_value = (
-        [{"Plan": {"Node Type": "Seq Scan"}, "Execution Time": 1.25}],
+        [
+            {
+                "Plan": {
+                    "Node Type": "Seq Scan",
+                    "Shared Hit Blocks": 100,
+                    "Shared Read Blocks": 20,
+                    "Shared Dirtied Blocks": 5,
+                    "Shared Written Blocks": 2,
+                },
+                "Execution Time": 1.25,
+                "Planning Time": 0.50,
+            }
+        ],
     )
 
     mock_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value = mock_cursor
@@ -112,7 +124,12 @@ def test_run_single_benchmark_success(mock_connection):
     assert result["success"] is True
     assert "execution_plan" in result
     assert result["execution_time_ms"] == 1.25
-    assert result["planning_time_ms"] is None
+    assert result["planning_time_ms"] == 0.50
+
+    assert result["buffer_metrics"]["shared_hit_blocks"] == 100
+    assert result["buffer_metrics"]["shared_read_blocks"] == 20
+    assert result["buffer_metrics"]["shared_dirtied_blocks"] == 5
+    assert result["buffer_metrics"]["shared_written_blocks"] == 2
     mock_cursor.execute.assert_any_call(
         "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "
         "SELECT * FROM public.querylens_demo_customers"
@@ -139,18 +156,36 @@ def test_run_benchmark_success(mock_single_benchmark):
             "execution_time_ms": 10.0,
             "planning_time_ms": 1.0,
             "execution_plan": [{"Plan": {"Node Type": "Seq Scan"}}],
+            "buffer_metrics": {
+                "shared_hit_blocks": 100,
+                "shared_read_blocks": 20,
+                "shared_dirtied_blocks": 5,
+                "shared_written_blocks": 2,
+            },
         },
         {
             "success": True,
             "execution_time_ms": 20.0,
             "planning_time_ms": 2.0,
             "execution_plan": [{"Plan": {"Node Type": "Seq Scan"}}],
+            "buffer_metrics": {
+                "shared_hit_blocks": 100,
+                "shared_read_blocks": 20,
+                "shared_dirtied_blocks": 5,
+                "shared_written_blocks": 2,
+            },
         },
         {
             "success": True,
             "execution_time_ms": 15.0,
             "planning_time_ms": 1.5,
             "execution_plan": [{"Plan": {"Node Type": "Seq Scan"}}],
+            "buffer_metrics": {
+                "shared_hit_blocks": 100,
+                "shared_read_blocks": 20,
+                "shared_dirtied_blocks": 5,
+                "shared_written_blocks": 2,
+            },
         },
     ]
 
@@ -165,6 +200,12 @@ def test_run_benchmark_success(mock_single_benchmark):
     assert result["minimum_execution_time_ms"] == 10.0
     assert result["maximum_execution_time_ms"] == 20.0
     assert result["median_execution_time_ms"] == 15.0
+    assert result["total_buffer_metrics"] == {
+        "shared_hit_blocks": 300,
+        "shared_read_blocks": 60,
+        "shared_dirtied_blocks": 15,
+        "shared_written_blocks": 6,
+    }
     assert len(result["execution_plans"]) == 3
     assert mock_single_benchmark.call_count == 3
 
@@ -177,6 +218,12 @@ def test_run_benchmark_stops_when_single_run_fails(mock_single_benchmark):
             "execution_time_ms": 10.0,
             "planning_time_ms": 1.0,
             "execution_plan": [{"Plan": {"Node Type": "Seq Scan"}}],
+            "buffer_metrics": {
+                "shared_hit_blocks": 100,
+                "shared_read_blocks": 20,
+                "shared_dirtied_blocks": 5,
+                "shared_written_blocks": 2,
+            },
         },
         {
             "success": False,
