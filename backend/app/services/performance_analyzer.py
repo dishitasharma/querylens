@@ -22,7 +22,9 @@ def analyze_performance(execution_plan: list) -> dict:
 
         # Sequential scan detection.
         if node_type == "Seq Scan":
-            relation_name = node.get("Relation Name", "unknown table")
+            relation_name = node.get("Relation Name")
+            schema_name = node.get("Schema")
+            display_name = relation_name or "unknown table"
             estimated_cost = node.get("Total Cost")
             estimated_rows = node.get("Plan Rows")
 
@@ -32,14 +34,16 @@ def analyze_performance(execution_plan: list) -> dict:
             findings.append({
                 "type": "sequential_scan",
                 "severity": "info",
-                "title": f"Sequential scan on {relation_name}",
+                "title": f"Sequential scan on {display_name}",
                 "description": (
-                    f"PostgreSQL is reading rows from {relation_name} "
+                    f"PostgreSQL is reading rows from {display_name} "
                     "using a sequential scan. This can be efficient for "
                     "small tables or queries that need many rows, but "
                     "may deserve investigation when a selective filter "
                     "is applied."
                 ),
+                "schema_name": schema_name,
+                "relation_name": relation_name,
                 "estimated_cost": estimated_cost,
                 "estimated_rows": estimated_rows,
                 "filter_condition": filter_condition,
@@ -51,7 +55,6 @@ def analyze_performance(execution_plan: list) -> dict:
                     "sequential scan will improve performance."
                 ),
             })
-
         # Sort operation detection.
         if node_type in {"Sort", "Incremental Sort"}:
             sort_method = node.get("Sort Method")

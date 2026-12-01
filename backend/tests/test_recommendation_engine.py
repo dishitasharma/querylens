@@ -1,6 +1,7 @@
-
+from unittest.mock import patch
 from app.services.recommendation_engine import (
     classify_filter_condition,
+    extract_filter_column,
     generate_recommendations,
 )
 
@@ -313,3 +314,115 @@ def test_regular_like_recommends_pattern_review():
     recommendation = result["recommendations"][0]
 
     assert recommendation["title"] == "Review LIKE pattern indexing"
+
+def test_extract_filter_column_equality():
+    assert extract_filter_column("(status = 'rare'::text)") == "status"
+
+
+def test_extract_filter_column_range():
+    assert extract_filter_column("(age > 25)") == "age"
+
+
+def test_extract_filter_column_qualified():
+    assert extract_filter_column('("c"."status" = \'rare\'::text)') == "status"
+
+
+def test_extract_filter_column_unsupported_expression():
+    assert extract_filter_column("(lower(customer_name) = 'x')") is None
+    assert extract_filter_column(None) is None
+
+def test_sequential_scan_with_existing_matching_index():
+    findings = [{
+        "type": "sequential_scan",
+        "schema_name": "public",
+        "relation_name": "querylens_demo_customers",
+        "filter_condition": "(status = 'rare'::text)",
+        "estimated_rows": 20,
+    }]
+
+    existing_indexes = {
+        "success": True,
+        "indexes": [
+            {
+                "index_name": "idx_customers_status",
+                "index_type": "btree",
+                "indexed_columns": ["status"],
+                "is_partial": False,
+            }
+        ],
+    }
+
+    with patch(
+        "app.services.recommendation_engine.get_table_indexes",
+        return_value=existing_indexes,
+    ):
+        result = generate_recommendations(findings)
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["title"] == "Existing index may cover this filter"
+    assert recommendation["priority"] == "low"
+    assert recommendation["index_coverage"]["status"] == "covered"
+    assert "idx_customers_status" in recommendation["index_coverage"]["matching_indexes"]
+
+
+def test_sequential_scan_without_matching_index():
+    findings = [{
+        "type": "sequential_scan",
+        "schema_name": "public",
+        "relation_name": "querylens_demo_customers",
+        "filter_condition": "(status = 'rare'::text)",
+        "estimated_rows": 20,
+    }]
+
+    existing_indexes = {
+        "success": True,
+        "indexes": [
+            {
+                "index_name": "idx_customers_id",
+                "index_type": "btree",
+                "indexed_columns": ["customer_id"],
+                "is_partial": False,
+            }
+        ],
+    }
+
+    with patch(
+        "app.services.recommendation_engine.get_table_indexes",
+        return_value=existing_indexes,
+    ):
+        result = generate_recommendations(findings)
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["title"] == "Review B-tree indexing opportunities"
+    assert recommendation["index_coverage"]["status"] == "not_covered"
+    assert "No suitable non-partial B-tree index" in recommendation["suggested_action"]
+
+
+def test_sequential_scan_when_index_metadata_is_unavailable():
+    findings = [{
+        "type": "sequential_scan",
+        "schema_name": "public",
+        "relation_name": "querylens_demo_customers",
+        "filter_condition": "(status = 'rare'::text)",
+        "estimated_rows": 20,
+    }]
+
+    failed_index_lookup = {
+        "success": False,
+        "indexes": [],
+        "message": "Unable to retrieve table index information.",
+    }
+
+    with patch(
+        "app.services.recommendation_engine.get_table_indexes",
+        return_value=failed_index_lookup,
+    ):
+        result = generate_recommendations(findings)
+
+    recommendation = result["recommendations"][0]
+
+    assert recommendation["title"] == "Review B-tree indexing opportunities"
+    assert recommendation["index_coverage"]["status"] == "not_assessed"
+    assert recommendation["priority"] == "medium"

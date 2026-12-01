@@ -1,4 +1,9 @@
 import re
+from app.services.index_advisor import (
+    analyze_index_coverage,
+    get_table_indexes,
+    get_table_schemas,
+)
 
 def classify_filter_condition(filter_condition: str) -> str:
     """
@@ -34,6 +39,141 @@ def classify_filter_condition(filter_condition: str) -> str:
 
     return "other"
 
+def extract_filter_column(filter_condition: str) -> str | None:
+    """
+    Extract a column name from a simple PostgreSQL
+    equality or range filter condition.
+
+    Complex expressions are intentionally not guessed.
+    """
+
+    if not isinstance(filter_condition, str):
+        return None
+
+    pattern = (
+        r'^\s*\(*\s*'
+        r'(?:(?:"?[\w]+"?)\s*\.\s*)?'
+        r'(?P<column>"(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*)'
+        r'\s*(?:>=|<=|=|>|<)\s*'
+    )
+
+    match = re.search(pattern, filter_condition)
+
+    if not match:
+        return None
+
+    column_name = match.group("column")
+
+    # Remove surrounding quotes from PostgreSQL quoted identifiers.
+    if column_name.startswith('"') and column_name.endswith('"'):
+        column_name = column_name[1:-1].replace('""', '"')
+
+    return column_name
+
+def assess_finding_index_coverage(finding: dict) -> dict:
+    """
+    Check whether an existing B-tree index may cover
+    a simple equality or range filter.
+    """
+
+    filter_condition = finding.get("filter_condition")
+
+    if not filter_condition:
+        return {
+            "status": "not_assessed",
+            "matching_indexes": [],
+            "message": "No filter condition available.",
+        }
+
+    filter_type = classify_filter_condition(filter_condition)
+
+    if filter_type not in {"equality", "range"}:
+        return {
+            "status": "not_assessed",
+            "matching_indexes": [],
+            "message": "Index coverage assessment is not supported for this filter type yet.",
+        }
+
+    schema_name = finding.get("schema_name")
+    table_name = finding.get("relation_name")
+
+    if not table_name:
+        return {
+            "status": "not_assessed",
+            "matching_indexes": [],
+            "message": "Table information is unavailable.",
+        }
+
+    column_name = extract_filter_column(filter_condition)
+
+    if not column_name:
+        return {
+            "status": "not_assessed",
+            "matching_indexes": [],
+            "message": "Could not reliably extract the filter column.",
+        }
+
+    if not schema_name:
+        schema_result = get_table_schemas(table_name)
+
+        if not schema_result.get("success"):
+            return {
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Unable to discover the table schema.",
+            }
+
+        discovered_tables = schema_result.get("tables", [])
+
+        if len(discovered_tables) == 0:
+            return {
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "No matching table was found in the database.",
+            }
+
+        if len(discovered_tables) > 1:
+            return {
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Multiple schemas contain this table name; schema resolution is ambiguous.",
+            }
+
+        schema_name = discovered_tables[0]["schema_name"]
+
+    index_result = get_table_indexes(schema_name, table_name)
+    
+    if not index_result.get("success"):
+        return {
+            "status": "not_assessed",
+            "matching_indexes": [],
+            "message": "Unable to retrieve existing index metadata.",
+        }
+
+    coverage_result = analyze_index_coverage(
+        index_result.get("indexes", []),
+        column_name,
+        filter_type,
+    )
+
+    if not coverage_result.get("success"):
+        return {
+            "status": "not_assessed",
+            "matching_indexes": [],
+            "message": coverage_result.get("message"),
+        }
+
+    return {
+        "status": (
+            "covered"
+            if coverage_result.get("has_matching_index")
+            else "not_covered"
+        ),
+        "column_name": column_name,
+        "matching_indexes": coverage_result.get("matching_indexes", []),
+        "message": coverage_result.get("message"),
+    }
+
 def generate_recommendations(findings: list) -> dict:
     """
     Generate structured optimization recommendations
@@ -61,7 +201,13 @@ def generate_recommendations(findings: list) -> dict:
         if finding_type == "sequential_scan":
             filter_condition = finding.get("filter_condition")
             estimated_rows = finding.get("estimated_rows")
+            index_coverage = {
+                "status": "not_assessed",
+                "matching_indexes": [],
+                "message": "Index coverage has not been assessed.",
+            }
 
+            priority = "medium"
             if filter_condition:
                 filter_type = classify_filter_condition(filter_condition)
 
@@ -142,10 +288,56 @@ def generate_recommendations(findings: list) -> dict:
                         "operations."
                     )
                     confidence = "low"
+                if filter_condition and filter_type in {"equality", "range"}:
+                    index_coverage = assess_finding_index_coverage(finding)
 
+                    if index_coverage["status"] == "covered":
+                        matching_index_names = [
+                            index.get("index_name")
+                            for index in index_coverage["matching_indexes"]
+                            if index.get("index_name")
+                        ]
+
+                        title = "Existing index may cover this filter"
+                        description = (
+                            "A potentially suitable B-tree index already exists "
+                            "for the filtered column. PostgreSQL chose a sequential "
+                            "scan despite that index being available."
+                        )
+                        suggested_action = (
+                            "Review the table size, filter selectivity, estimated "
+                            "row count, and execution plan. Investigate why the "
+                            "planner prefers a sequential scan before considering "
+                            "any index changes."
+                        )
+                        trade_offs = (
+                            "An existing index does not guarantee that an index scan "
+                            "will be faster. The planner may correctly prefer a "
+                            "sequential scan, particularly when many rows are needed."
+                        )
+                        confidence = "medium"
+                        priority = "low"
+
+                    elif index_coverage["status"] == "not_covered":
+                        suggested_action = (
+                            "No suitable non-partial B-tree index was found with "
+                            "the filtered column as its leading key. Review table "
+                            "size, selectivity, and workload before considering "
+                            "a new index."
+                        )
                 recommendations.append({
                     "category": "indexing",
-                    "priority": "medium",
+                    "priority": priority,
+                    "index_coverage": {
+                        "status": index_coverage["status"],
+                        "column_name": index_coverage.get("column_name"),
+                        "matching_indexes": [
+                            index.get("index_name")
+                            for index in index_coverage["matching_indexes"]
+                            if index.get("index_name")
+                        ],
+                        "message": index_coverage["message"],
+                    },
                     "title": title,
                     "description": description,
                     "reason": (
