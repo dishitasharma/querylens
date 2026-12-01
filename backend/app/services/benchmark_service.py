@@ -214,3 +214,128 @@ def validate_benchmark_request(
         "referenced_tables": table_result["referenced_tables"],
         "message": "Benchmark request validation successful."
     }
+
+
+def run_single_benchmark(sql: str) -> dict:
+    """
+    Execute one benchmark run and return PostgreSQL's actual execution plan.
+    """
+    validation_result = validate_benchmark_request(sql)
+
+    if not validation_result["valid"]:
+        return {
+            "success": False,
+            "message": validation_result["message"]
+        }
+    
+    explain_query = (
+        f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"
+    )
+
+    try:
+        with get_readonly_database_connection() as connection:
+            connection.execute("SET TRANSACTION READ ONLY")
+
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"SET LOCAL statement_timeout = '{BENCHMARK_TIMEOUT_MS}ms'"
+                )
+
+                cursor.execute(explain_query)
+
+                result = cursor.fetchone()
+
+                if result is None:
+                    return {
+                        "success": False,
+                        "message": "PostgreSQL did not return an execution plan."
+                    }
+
+                execution_plan = result[0]
+
+                if isinstance(execution_plan, str):
+                    import json
+                    execution_plan = json.loads(execution_plan)
+
+                plan_data = execution_plan[0]
+
+                execution_time = plan_data.get("Execution Time")
+                planning_time = plan_data.get("Planning Time")
+
+                if execution_time is None:
+                    return {
+                        "success": False,
+                        "message": "Execution time was not returned by PostgreSQL."
+                    }
+
+                return {
+                    "success": True,
+                    "execution_plan": execution_plan,
+                    "execution_time_ms": execution_time,
+                    "planning_time_ms": planning_time,
+                    "message": "Benchmark run completed successfully."
+                }
+
+    except psycopg.Error:
+        logger.exception("Database error during benchmark execution.")
+
+        return {
+            "success": False,
+            "message": "Unable to execute the benchmark query."
+        }
+
+    except Exception:
+        logger.exception("Unexpected error during benchmark execution.")
+
+        return {
+            "success": False,
+            "message": "An unexpected error occurred during benchmarking."
+        }
+
+
+def run_benchmark(
+    sql: str,
+    repetitions: int = DEFAULT_REPETITIONS
+) -> dict:
+    """
+    Execute a query multiple times and calculate execution-time statistics.
+    """
+
+    validation_result = validate_benchmark_request(sql, repetitions)
+
+    if not validation_result["valid"]:
+        return {
+            "success": False,
+            "message": validation_result["message"]
+        }
+
+    execution_times = []
+    planning_times = []
+    execution_plans = []
+
+    for _ in range(repetitions):
+        result = run_single_benchmark(sql)
+
+        if not result["success"]:
+            return {
+                "success": False,
+                "message": result["message"]
+            }
+
+        execution_times.append(result["execution_time_ms"])
+        execution_plans.append(result["execution_plan"])
+
+        if result["planning_time_ms"] is not None:
+            planning_times.append(result["planning_time_ms"])
+
+    return {
+        "success": True,
+        "repetitions": repetitions,
+        "execution_times_ms": execution_times,
+        "minimum_execution_time_ms": min(execution_times),
+        "maximum_execution_time_ms": max(execution_times),
+        "median_execution_time_ms": statistics.median(execution_times),
+        "planning_times_ms": planning_times,
+        "execution_plans": execution_plans,
+        "message": "Benchmark completed successfully."
+    }
