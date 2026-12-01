@@ -1,5 +1,5 @@
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.schemas.query import QueryValidationRequest, BenchmarkRequest
 from app.services.sql_parser import validate_sql
@@ -7,7 +7,10 @@ from app.services.explain_analyzer import get_execution_plan
 from app.services.plan_analyzer import analyze_execution_plan
 from app.services.performance_analyzer import analyze_performance
 from app.services.recommendation_engine import generate_recommendations
-from app.services.benchmark_service import run_benchmark
+from app.services.benchmark_service import (
+    run_benchmark,
+    validate_benchmark_request,
+)
 
 
 router = APIRouter(prefix="/api/v1/queries", tags=["Queries"])
@@ -49,11 +52,29 @@ def explain_query(request: QueryValidationRequest):
         "message": "Query execution plan generated, analyzed, and recommendations generated successfully.",
     }
 
+
 @router.post("/benchmark")
 def benchmark_query(request: BenchmarkRequest):
+    validation_result = validate_benchmark_request(
+        request.sql,
+        repetitions=request.repetitions,
+    )
+
+    if not validation_result["valid"]:
+        raise HTTPException(
+            status_code=400,
+            detail=validation_result["message"],
+        )
+
     result = run_benchmark(
         request.sql,
-        repetitions=request.repetitions
+        repetitions=request.repetitions,
     )
+
+    if not result["success"]:
+        raise HTTPException(
+            status_code=500,
+            detail=result["message"],
+        )
 
     return result

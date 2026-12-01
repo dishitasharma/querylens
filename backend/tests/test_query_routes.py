@@ -42,3 +42,53 @@ def test_benchmark_endpoint_success(mock_run_benchmark):
         "SELECT * FROM public.querylens_demo_customers",
         repetitions=3,
     )
+
+
+@patch("app.api.routes.queries.run_benchmark")
+def test_benchmark_endpoint_rejects_invalid_sql(mock_run_benchmark):
+    response = client.post(
+        "/api/v1/queries/benchmark",
+        json={
+            "sql": "SELECT * FROM public.users",
+            "repetitions": 3,
+        },
+    )
+
+    assert response.status_code == 400
+    assert "not approved" in response.json()["detail"].lower()
+    mock_run_benchmark.assert_not_called()
+
+
+@patch("app.api.routes.queries.run_benchmark")
+def test_benchmark_endpoint_rejects_invalid_repetitions(mock_run_benchmark):
+    response = client.post(
+        "/api/v1/queries/benchmark",
+        json={
+            "sql": "SELECT * FROM public.querylens_demo_customers",
+            "repetitions": 10,
+        },
+    )
+
+    assert response.status_code == 422
+    mock_run_benchmark.assert_not_called()
+
+
+@patch("app.api.routes.queries.run_benchmark")
+def test_benchmark_endpoint_handles_execution_failure(mock_run_benchmark):
+    mock_run_benchmark.return_value = {
+        "success": False,
+        "message": "Unable to execute the benchmark query.",
+    }
+
+    response = client.post(
+        "/api/v1/queries/benchmark",
+        json={
+            "sql": "SELECT * FROM public.querylens_demo_customers",
+            "repetitions": 3,
+        },
+    )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == (
+        "Unable to execute the benchmark query."
+    )

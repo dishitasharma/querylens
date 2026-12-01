@@ -36,6 +36,71 @@ ALLOWED_FUNCTION_TYPES = {
     exp.CurrentTimestamp,
 }
 
+ALLOWED_BENCHMARK_CAST_TYPES = {
+    exp.DType.TEXT,
+    exp.DType.VARCHAR,
+    exp.DType.CHAR,
+    exp.DType.BPCHAR,
+    exp.DType.INT,
+    exp.DType.BIGINT,
+    exp.DType.SMALLINT,
+    exp.DType.DECIMAL,
+    exp.DType.FLOAT,
+    exp.DType.DOUBLE,
+    exp.DType.BOOLEAN,
+    exp.DType.DATE,
+    exp.DType.TIMESTAMP,
+    exp.DType.TIMESTAMPTZ,
+}
+
+# SQLGlot expression types explicitly approved for benchmarking.
+# Any AST node not listed here is rejected.
+ALLOWED_BENCHMARK_AST_TYPES = {
+    # Query structure
+    exp.Select,
+    exp.From,
+    exp.Table,
+    exp.Identifier,
+    exp.Column,
+    exp.Star,
+
+    # Functions and expressions
+    exp.Count,
+    exp.Upper,
+    exp.Lower,
+    exp.Sum,
+    exp.Avg,
+    exp.Min,
+    exp.Max,
+    exp.Coalesce,
+    exp.CurrentTimestamp,
+    exp.Cast,
+    exp.DataType,
+
+    # Literals and arithmetic
+    exp.Literal,
+    exp.Add,
+
+    # Filtering
+    exp.Where,
+    exp.EQ,
+    exp.GT,
+    exp.ILike,
+    exp.Between,
+    exp.In,
+
+    # Conditional expressions
+    exp.Case,
+    exp.If,
+
+    # Result handling
+    exp.Distinct,
+    exp.Order,
+    exp.Ordered,
+    exp.Limit,
+    exp.Offset,
+}
+
 def validate_repetitions(repetitions: int) -> dict:
     """
     Validate the number of times a query should be benchmarked.
@@ -94,6 +159,24 @@ def validate_benchmark_tables(sql: str) -> dict:
             return {
                 "valid": False,
                 "message": "Subqueries are not supported for benchmarking."
+            }
+
+        if statement.find(exp.Into):
+            return {
+                "valid": False,
+                "message": "SELECT INTO is not supported for benchmarking."
+            }
+
+        if statement.find(exp.Lock):
+            return {
+                "valid": False,
+                "message": "Row-locking queries are not supported for benchmarking."
+            }
+
+        if statement.find(exp.TableSample):
+            return {
+                "valid": False,
+                "message": "TABLESAMPLE is not supported for benchmarking."
             }
 
         if statement.find(exp.Join):
@@ -163,6 +246,11 @@ def validate_benchmark_functions(sql: str) -> dict:
         statement = sqlglot.parse_one(sql, read="postgres")
 
         for function in statement.find_all(exp.Func):
+            # CAST is a SQL expression, not an executable
+            # PostgreSQL function call. Permit it separately.
+            if isinstance(function, exp.Cast):
+                continue
+
             if type(function) not in ALLOWED_FUNCTION_TYPES:
                 return {
                     "valid": False,
@@ -185,6 +273,54 @@ def validate_benchmark_functions(sql: str) -> dict:
             "message": "Unable to validate SQL functions."
         }
 
+def validate_benchmark_ast(sql: str) -> dict:
+    """
+    Reject SQL queries containing unsupported AST expression types.
+    """
+
+    try:
+        statement = sqlglot.parse_one(sql, read="postgres")
+
+        unsupported_nodes = set()
+
+        for node in statement.walk():
+            if type(node) not in ALLOWED_BENCHMARK_AST_TYPES:
+                unsupported_nodes.add(type(node).__name__)
+
+            if isinstance(node, exp.Cast):
+                target_type = node.args.get("to")
+
+                if (
+                    not isinstance(target_type, exp.DataType)
+                    or target_type.this not in ALLOWED_BENCHMARK_CAST_TYPES
+                ):
+                    unsupported_nodes.add("UnsupportedCastType")
+
+        unsupported_nodes = sorted(unsupported_nodes)
+
+        if unsupported_nodes:
+            return {
+                "valid": False,
+                "message": (
+                    "The query contains unsupported SQL constructs: "
+                    + ", ".join(unsupported_nodes)
+                ),
+                "unsupported_nodes": unsupported_nodes,
+            }
+
+        return {
+            "valid": True,
+            "message": "All SQL expression types are approved."
+        }
+
+    except Exception:
+        logger.exception("Failed to validate benchmark SQL structure.")
+
+        return {
+            "valid": False,
+            "message": "Unable to validate SQL query structure."
+        }
+
 def validate_benchmark_request(
     sql: str,
     repetitions: int = DEFAULT_REPETITIONS
@@ -203,10 +339,17 @@ def validate_benchmark_request(
     if not table_result["valid"]:
         return table_result
 
+    # Check functions first to provide specific rejection messages.
     function_result = validate_benchmark_functions(sql)
 
     if not function_result["valid"]:
         return function_result
+
+    # Then validate every expression in the SQL AST.
+    ast_result = validate_benchmark_ast(sql)
+
+    if not ast_result["valid"]:
+        return ast_result
 
     return {
         "valid": True,
@@ -215,11 +358,12 @@ def validate_benchmark_request(
         "message": "Benchmark request validation successful."
     }
 
-
 def run_single_benchmark(sql: str) -> dict:
     """
-    Execute one benchmark run and return PostgreSQL's actual execution plan.
+    Validate and execute one benchmark run.
+    This public function is safe to call independently.
     """
+
     validation_result = validate_benchmark_request(sql)
 
     if not validation_result["valid"]:
@@ -227,7 +371,16 @@ def run_single_benchmark(sql: str) -> dict:
             "success": False,
             "message": validation_result["message"]
         }
-    
+
+    return _run_single_benchmark_validated(sql)
+
+
+def _run_single_benchmark_validated(sql: str) -> dict:
+    """
+    Execute one benchmark run after request validation.
+    Only call this helper after validating the benchmark request.
+    """
+
     explain_query = (
         f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {sql}"
     )
@@ -302,6 +455,7 @@ def run_single_benchmark(sql: str) -> dict:
         }
 
 
+
 def run_benchmark(
     sql: str,
     repetitions: int = DEFAULT_REPETITIONS
@@ -330,7 +484,7 @@ def run_benchmark(
     }
 
     for _ in range(repetitions):
-        result = run_single_benchmark(sql)
+        result = _run_single_benchmark_validated(sql)
 
         if not result["success"]:
             return {
