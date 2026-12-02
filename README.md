@@ -349,14 +349,4 @@ Latest verified backend test result:
 
 ---
 
-## Author
-
-**Dishita Sharma**
-
-Computer Science Engineering Student | Backend Development | Full-Stack Development
-
-GitHub: [@dishitasharma](https://github.com/dishitasharma)
-
----
-
 *QueryLens — Making PostgreSQL query optimization understandable, visual, and actionable.*
