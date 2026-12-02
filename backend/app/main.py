@@ -1,5 +1,6 @@
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 import psycopg
 
 from app.database import get_database_connection
@@ -10,6 +11,19 @@ app = FastAPI(
     title="QueryLens API",
     description="Intelligent PostgreSQL Query Analysis and Optimization Platform",
     version="0.1.0",
+)
+
+
+# Allow the Next.js frontend to communicate with FastAPI
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "Accept"],
 )
 
 

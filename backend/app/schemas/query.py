@@ -23,3 +23,17 @@ class BenchmarkRequest(BaseModel):
         le=3,
         description="Number of benchmark repetitions (1-3)."
     )
+
+
+class CompareQueriesRequest(BaseModel):
+    before_sql: str = Field(
+        min_length=1,
+        max_length=10000,
+        description="Original PostgreSQL SELECT query."
+    )
+
+    after_sql: str = Field(
+        min_length=1,
+        max_length=10000,
+        description="Modified PostgreSQL SELECT query."
+    )
